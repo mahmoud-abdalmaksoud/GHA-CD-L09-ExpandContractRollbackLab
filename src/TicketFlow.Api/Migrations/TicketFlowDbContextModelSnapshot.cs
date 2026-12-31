@@ -33,10 +33,6 @@ namespace TicketFlow.Api.Migrations
                     b.Property<DateTime>("CreatedAtUtc")
                         .HasColumnType("datetime2");
 
-                    b.Property<string>("CustomerName")
-                        .HasMaxLength(200)
-                        .HasColumnType("nvarchar(200)");
-
                     b.Property<string>("EventTitle")
                         .IsRequired()
                         .HasMaxLength(200)
@@ -66,8 +62,9 @@ namespace TicketFlow.Api.Migrations
                         {
                             Id = 1,
                             CreatedAtUtc = new DateTime(2026, 12, 1, 10, 0, 0, 0, DateTimeKind.Utc),
-                            CustomerName = "Ahmed Hassan",
                             EventTitle = "DevOps Summit Cairo 2026",
+                            FirstName = "Ahmed",
+                            LastName = "Hassan",
                             Quantity = 2,
                             UnitPrice = 120.00m
                         },
@@ -75,8 +72,9 @@ namespace TicketFlow.Api.Migrations
                         {
                             Id = 2,
                             CreatedAtUtc = new DateTime(2026, 12, 1, 11, 30, 0, 0, DateTimeKind.Utc),
-                            CustomerName = "Sara ElSayed",
                             EventTitle = "Cloud Native Rock Concert",
+                            FirstName = "Sara",
+                            LastName = "ElSayed",
                             Quantity = 1,
                             UnitPrice = 85.50m
                         },
@@ -84,8 +82,9 @@ namespace TicketFlow.Api.Migrations
                         {
                             Id = 3,
                             CreatedAtUtc = new DateTime(2026, 12, 1, 14, 15, 0, 0, DateTimeKind.Utc),
-                            CustomerName = "Omar Mahmoud",
                             EventTitle = "DotNet Conf Live",
+                            FirstName = "Omar",
+                            LastName = "Mahmoud",
                             Quantity = 3,
                             UnitPrice = 60.00m
                         });

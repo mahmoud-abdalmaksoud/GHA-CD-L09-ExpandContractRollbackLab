@@ -14,7 +14,8 @@ public sealed class OrderCalculationTests
         var order = new Order
         {
             EventTitle = "Test Event",
-            CustomerName = "Test Buyer",
+            FirstName = "Test",
+            LastName = "Buyer",
             Quantity = quantity,
             UnitPrice = unitPrice
         };
@@ -23,17 +24,18 @@ public sealed class OrderCalculationTests
     }
 
     [Fact]
-    public void Order_BaselineV1_PreservesCustomerName()
+    public void Order_ContractV300_DisplayNameUsesFirstAndLastName()
     {
         var order = new Order
         {
             EventTitle = "DevOps Summit",
-            CustomerName = "Ahmed Hassan",
+            FirstName = "Ahmed",
+            LastName = "Hassan",
             Quantity = 2,
             UnitPrice = 120.00m
         };
 
-        Assert.Equal("Ahmed Hassan", order.CustomerName);
+        Assert.Equal("Ahmed Hassan", order.GetDisplayCustomerName());
     }
 
     [Theory]
@@ -53,39 +55,18 @@ public sealed class OrderCalculationTests
     }
 
     [Fact]
-    public void HotfixV201_DualWritePreservesAllThreeNameFields()
+    public void ContractV300_SingleWordDisplayNameHasNoTrailingSpace()
     {
-        var fullName = "Mona Ali Hassan";
-        var (firstName, lastName) = Order.SplitCustomerName(fullName);
+        var (firstName, lastName) = Order.SplitCustomerName("Madonna");
         var order = new Order
         {
-            EventTitle = "Hotfix Verification",
-            CustomerName = fullName,
+            EventTitle = "Contract Verification",
             FirstName = firstName,
             LastName = lastName,
-            Quantity = 2,
-            UnitPrice = 75.00m
-        };
-
-        Assert.Equal("Mona Ali Hassan", order.CustomerName);
-        Assert.Equal("Mona", order.FirstName);
-        Assert.Equal("Ali Hassan", order.LastName);
-        Assert.Equal(150.00m, order.CalculateTotal());
-    }
-
-    [Fact]
-    public void ReadNewV220_ComputesDisplayNameFromFirstAndLastName()
-    {
-        var order = new Order
-        {
-            EventTitle = "Read-New Verification",
-            CustomerName = null,
-            FirstName = "Sara",
-            LastName = "ElSayed",
             Quantity = 1,
-            UnitPrice = 85.50m
+            UnitPrice = 50.00m
         };
 
-        Assert.Equal("Sara ElSayed", order.GetDisplayCustomerName());
+        Assert.Equal("Madonna", order.GetDisplayCustomerName());
     }
 }

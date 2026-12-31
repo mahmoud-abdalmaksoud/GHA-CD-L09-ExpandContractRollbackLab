@@ -1,15 +1,14 @@
 namespace TicketFlow.Api.Data;
 
 /// <summary>
-/// Phase 2 Read-New (v2.2.0) Order entity.
-/// Reads and writes ONLY FirstName and LastName.
-/// Keeps nullable CustomerName column temporarily in DB (unwritten) until Phase 3 Contract (v3.0.0).
+/// Phase 3 Contract (v3.0.0) Order entity.
+/// CustomerName column has been permanently dropped from SQL Server after
+/// v2.2.0 closed the rollback window and zero v1/v2.0 containers remained active.
 /// </summary>
 public sealed class Order
 {
     public int Id { get; set; }
     public string EventTitle { get; set; } = string.Empty;
-    public string? CustomerName { get; set; }
     public string? FirstName { get; set; }
     public string? LastName { get; set; }
     public int Quantity { get; set; }
