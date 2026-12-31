@@ -1,0 +1,42 @@
+# ==============================================================================
+# TODO (Milestone 2 - Student Implementation Required!)
+# Data-Safe Application Rollback Workflow (Zero Data Loss Switchback)
+#
+# CRITICAL RULE (CD Ch.12 pp. 331-332):
+#   NEVER run RESTORE DATABASE or Down-Migration during an emergency app rollback!
+#   Doing so DESTROYS live orders created by users after the release!
+#   Instead, switch Nginx traffic back to the warm N-1 Standby Slot while leaving
+#   ALL newly written SQL Server rows 100% intact.
+#
+# Required Steps:
+#   1. Trigger: workflow_dispatch (reason: string, required)
+#   2. Bind to GitHub Environment: `production` (audit trail + approval/protection)
+#   3. Concurrency: group: deploy-production, cancel-in-progress: false
+#   4. Capture PRE-ROLLBACK row count from GET /api/orders/count
+#   5. Detect ACTIVE_SLOT and STANDBY_SLOT via detect-slots.sh
+#   6. Verify STANDBY_SLOT /health/ready is Healthy (ABORT if standby is dead!)
+#   7. Execute switch-traffic.sh to revert traffic atomically to STANDBY_SLOT
+#   8. Capture POST-ROLLBACK row count & verify GET /api/orders returns 200 OK
+#      with post_count >= pre_count (ZERO DATA LOSS PROOF!)
+#   9. Write full rollback & data-integrity evidence to $GITHUB_STEP_SUMMARY (`if: always()`)
+# ==============================================================================
+name: Rollback — Data-Safe Production Switchback
+
+on:
+  workflow_dispatch:
+    inputs:
+      reason:
+        description: 'Incident / Rollback reason for audit trail'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  todo-placeholder:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo "TODO: Implement rollback-safe.yml following Milestone 2!"
+          exit 1

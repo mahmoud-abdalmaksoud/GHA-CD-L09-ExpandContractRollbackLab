@@ -1,0 +1,124 @@
+name: CI Baseline — Build, Test, Migration Asset & Release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*.*.*']
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  build-test-migrate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Restore & Build .NET Solution
+        run: |
+          dotnet restore TicketFlow.sln
+          dotnet build TicketFlow.sln -c Release --no-restore
+
+      - name: Run Isolated Unit Tests
+        run: dotnet test TicketFlow.sln -c Release --no-build
+
+      - name: Install dotnet-ef & Generate Immutable Idempotent migrate.sql
+        run: |
+          dotnet tool install --global dotnet-ef --version 10.0.0
+          export PATH="$PATH:$HOME/.dotnet/tools"
+          dotnet ef migrations script --idempotent \
+            --project src/TicketFlow.Api/TicketFlow.Api.csproj \
+            --output migrate.sql
+          sha256sum migrate.sql > migrate.sql.sha256
+          cat migrate.sql.sha256
+
+      - name: Upload migrate.sql artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: db-migration-asset
+          path: |
+            migrate.sql
+            migrate.sql.sha256
+          retention-days: 14
+
+  publish-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build-test-migrate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download db-migration-asset
+        uses: actions/download-artifact@v4
+        with:
+          name: db-migration-asset
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build & Push API Image (Build Once)
+        id: build-api
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: src/TicketFlow.Api/Dockerfile
+          push: true
+          tags: |
+            ghcr.io/${{ github.repository_owner }}/ticketflow-l09-api:${{ github.ref_name }}
+
+      - name: Build & Push Angular Image (Build Once — Runtime Config)
+        id: build-web
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: src/ticketflow-web/Dockerfile
+          push: true
+          tags: |
+            ghcr.io/${{ github.repository_owner }}/ticketflow-l09-web:${{ github.ref_name }}
+
+      - name: Generate Immutable release-manifest.json
+        run: |
+          OWNER_LOWER="$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')"
+          API_DIGEST="${{ steps.build-api.outputs.digest }}"
+          WEB_DIGEST="${{ steps.build-web.outputs.digest }}"
+          SQL_SHA="$(awk '{print $1}' migrate.sql.sha256)"
+          cat <<EOF > release-manifest.json
+          {
+            "releaseTag": "${{ github.ref_name }}",
+            "gitSha": "${{ github.sha }}",
+            "apiImage": "ghcr.io/${OWNER_LOWER}/ticketflow-l09-api@${API_DIGEST}",
+            "webImage": "ghcr.io/${OWNER_LOWER}/ticketflow-l09-web@${WEB_DIGEST}",
+            "migrateSqlSha256": "${SQL_SHA}",
+            "builtAtUtc": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          }
+          EOF
+          cat release-manifest.json
+
+      - name: Create GitHub Release with Immutable Assets (Draft for Explicit Publish or Manual CD)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${{ github.ref_name }}" \
+            release-manifest.json \
+            migrate.sql \
+            migrate.sql.sha256 \
+            deploy/docker-compose.slot.yml \
+            --title "TicketFlow ${{ github.ref_name }}" \
+            --notes "Immutable Release Assets + Idempotent EF Core SQL Migration for Lesson 09."

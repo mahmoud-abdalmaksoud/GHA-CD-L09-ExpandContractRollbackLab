@@ -1,0 +1,4 @@
+{
+  "environmentLabel": "PRODUCTION VPS",
+  "bannerMessage": "Production Environment — Zero-Downtime Blue-Green + SQL Server Expand-Contract."
+}

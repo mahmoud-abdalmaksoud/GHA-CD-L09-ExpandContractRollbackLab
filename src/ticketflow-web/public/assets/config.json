@@ -1,0 +1,4 @@
+{
+  "environmentLabel": "LOCAL-DEV",
+  "bannerMessage": "Build-Once Immutable Angular Container — Runtime config injected per environment."
+}

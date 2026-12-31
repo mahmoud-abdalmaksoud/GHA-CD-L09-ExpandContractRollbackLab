@@ -1,0 +1,35 @@
+# Dual-Slot Compose Template (Run with: docker compose -p ticketflow-blue OR ticketflow-green)
+# Notice: NO hardcoded container_name so blue and green never collide!
+services:
+  api:
+    image: "${API_IMAGE:?API_IMAGE digest or tag is required}"
+    restart: unless-stopped
+    stop_grace_period: 30s
+    environment:
+      ASPNETCORE_ENVIRONMENT: "${ASPNETCORE_ENVIRONMENT:-Production}"
+      TICKETFLOW_SLOT: "${TICKETFLOW_SLOT:?blue or green}"
+      TICKETFLOW_VERSION: "${TICKETFLOW_VERSION:?release tag}"
+      TICKETFLOW_GIT_SHA: "${TICKETFLOW_GIT_SHA:-unknown}"
+      TICKETFLOW_SCHEMA_PHASE: "${TICKETFLOW_SCHEMA_PHASE:-v1-baseline}"
+      ConnectionStrings__TicketFlowDb: "Server=ticketflow-sql,1433;Database=TicketFlowDb;User Id=tf_app_user;Password=${TF_APP_PASSWORD:?TF_APP_PASSWORD required};TrustServerCertificate=True;"
+    ports:
+      - "127.0.0.1:${API_PORT:?5001 or 5002}:8080"
+    networks:
+      - ticketflow-net
+
+  web:
+    image: "${WEB_IMAGE:?WEB_IMAGE digest or tag is required}"
+    restart: unless-stopped
+    stop_grace_period: 15s
+    volumes:
+      # Mount parent directory (NOT a single file!) to avoid Linux inode stale-mount pitfalls
+      - "${CONFIG_DIR:?path to runtime config folder}:/app/config:ro"
+    ports:
+      - "127.0.0.1:${WEB_PORT:?5101 or 5102}:80"
+    networks:
+      - ticketflow-net
+
+networks:
+  ticketflow-net:
+    name: ticketflow-net
+    external: true

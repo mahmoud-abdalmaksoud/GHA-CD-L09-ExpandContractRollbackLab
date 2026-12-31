@@ -1,0 +1,4 @@
+{
+  "environmentLabel": "STAGING VPS",
+  "bannerMessage": "Staging Environment — Dry-Run Mirror of Production (Expand-Contract Testing)."
+}
