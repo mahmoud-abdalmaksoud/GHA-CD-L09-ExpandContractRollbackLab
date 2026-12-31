@@ -35,4 +35,20 @@ public sealed class OrderCalculationTests
 
         Assert.Equal("Ahmed Hassan", order.CustomerName);
     }
+
+    [Theory]
+    [InlineData("Ahmed Hassan", "Ahmed", "Hassan")]
+    [InlineData("Madonna", "Madonna", "")]
+    [InlineData("Ahmed Mohamed Hassan", "Ahmed", "Mohamed Hassan")]
+    [InlineData("  Omar   El Sayed  ", "Omar", "El Sayed")]
+    public void SplitCustomerName_HandlesSingleTwoAndMultiWordNames(
+        string customerName,
+        string expectedFirstName,
+        string expectedLastName)
+    {
+        var (firstName, lastName) = Order.SplitCustomerName(customerName);
+
+        Assert.Equal(expectedFirstName, firstName);
+        Assert.Equal(expectedLastName, lastName);
+    }
 }

@@ -18,5 +18,7 @@ public sealed record OrderResponse(
     decimal TotalAmount,
     DateTime CreatedAtUtc,
     string ServedBySlot,
-    string ServedByVersion
+    string ServedByVersion,
+    string? FirstName = null,
+    string? LastName = null
 );

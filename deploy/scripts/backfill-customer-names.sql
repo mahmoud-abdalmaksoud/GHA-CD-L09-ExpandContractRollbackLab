@@ -1,20 +1,53 @@
 -- ==============================================================================
--- TODO (Milestone 1 - Phase 2 Backfill / Student Implementation Required!)
 -- Idempotent, Batched Backfill Script for SQL Server (Zero Table-Lock Pattern)
---
--- Requirements:
---   1. Split existing Orders.CustomerName into FirstName and LastName for all rows
---      where FirstName IS NULL OR LastName IS NULL.
---   2. Execute in small batches (e.g., UPDATE TOP (500) ...) inside a WHILE loop
---      with a short WAITFOR DELAY '00:00:00.100' between batches to avoid table locks
---      and transaction log spikes in SQL Server.
---   3. Handle edge cases gracefully:
---      - Single-word names (e.g. 'Madonna' -> FirstName='Madonna', LastName='')
---      - Multi-space names (e.g. 'Ahmed Mohamed Hassan' -> FirstName='Ahmed', LastName='Mohamed Hassan')
---   4. Must be 100% IDEMPOTENT (running it twice updates 0 rows on the second run).
---   5. Must NEVER overwrite or erase CustomerName (keep rollback window intact!).
+-- Splits Orders.CustomerName into FirstName and LastName for NULL rows ONLY.
+-- NEVER overwrites or erases CustomerName (keeps rollback window intact!).
 -- ==============================================================================
+SET NOCOUNT ON;
 
--- TODO: Implement batched WHILE (1 = 1) UPDATE TOP (500) loop here.
-PRINT 'TODO: Implement batched backfill-customer-names.sql in Milestone 1!';
+DECLARE @BatchSize INT = 500;
+DECLARE @RowsAffected INT = 0;
+DECLARE @TotalUpdated INT = 0;
+DECLARE @BatchNumber INT = 0;
+
+WHILE (1 = 1)
+BEGIN
+    UPDATE TOP (@BatchSize) o
+    SET
+        o.FirstName = COALESCE(
+            o.FirstName,
+            CASE
+                WHEN CHARINDEX(N' ', trimmed.CleanName) > 0
+                    THEN LEFT(trimmed.CleanName, CHARINDEX(N' ', trimmed.CleanName) - 1)
+                ELSE trimmed.CleanName
+            END
+        ),
+        o.LastName = COALESCE(
+            o.LastName,
+            CASE
+                WHEN CHARINDEX(N' ', trimmed.CleanName) > 0
+                    THEN LTRIM(SUBSTRING(trimmed.CleanName, CHARINDEX(N' ', trimmed.CleanName) + 1, LEN(trimmed.CleanName)))
+                ELSE N''
+            END
+        )
+    FROM [dbo].[Orders] AS o
+    CROSS APPLY (
+        SELECT LTRIM(RTRIM(o.[CustomerName])) AS CleanName
+    ) AS trimmed
+    WHERE o.[FirstName] IS NULL OR o.[LastName] IS NULL;
+
+    SET @RowsAffected = @@ROWCOUNT;
+    IF @RowsAffected = 0
+        BREAK;
+
+    SET @BatchNumber = @BatchNumber + 1;
+    SET @TotalUpdated = @TotalUpdated + @RowsAffected;
+
+    PRINT CONCAT(N'Batch ', @BatchNumber, N': updated ', @RowsAffected, N' rows (running total: ', @TotalUpdated, N').');
+
+    -- Yield briefly between batches to avoid table lock escalation and log spikes
+    WAITFOR DELAY '00:00:00.100';
+END
+
+PRINT CONCAT(N'BACKFILL_COMPLETE: total_updated_rows=', @TotalUpdated, N', batches=', @BatchNumber);
 GO

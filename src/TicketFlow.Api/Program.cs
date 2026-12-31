@@ -100,7 +100,9 @@ app.MapGet("/api/orders", async (TicketFlowDbContext db, CancellationToken ct) =
         o.CalculateTotal(),
         o.CreatedAtUtc,
         slot,
-        version
+        version,
+        o.FirstName,
+        o.LastName
     )));
 });
 
@@ -131,12 +133,14 @@ app.MapGet("/api/orders/{id:int}", async (int id, TicketFlowDbContext db, Cancel
         order.CalculateTotal(),
         order.CreatedAtUtc,
         slot,
-        version
+        version,
+        order.FirstName,
+        order.LastName
     ));
 });
 
-// TODO (Milestone 1 - v2.0.0 Expand + Dual-Write):
-//   Update POST /api/orders to populate BOTH CustomerName AND (FirstName, LastName)
+// Phase 1 Expand + Dual-Write (v2.0.0):
+//   Populates BOTH CustomerName AND (FirstName, LastName)
 //   so that rolling back to v1.0.0 loses ZERO orders and causes ZERO NullReferenceExceptions.
 app.MapPost("/api/orders", async (CreateOrderRequest req, TicketFlowDbContext db, CancellationToken ct) =>
 {
@@ -146,10 +150,15 @@ app.MapPost("/api/orders", async (CreateOrderRequest req, TicketFlowDbContext db
     if (req.Quantity < 1 || req.UnitPrice <= 0)
         return Results.BadRequest(new { error = "Quantity must be >= 1 and UnitPrice > 0." });
 
+    var fullName = req.CustomerName.Trim();
+    var (firstName, lastName) = Order.SplitCustomerName(fullName);
+
     var order = new Order
     {
         EventTitle = req.EventTitle.Trim(),
-        CustomerName = req.CustomerName.Trim(),
+        CustomerName = fullName,
+        FirstName = firstName,
+        LastName = lastName,
         Quantity = req.Quantity,
         UnitPrice = req.UnitPrice,
         CreatedAtUtc = DateTime.UtcNow
@@ -167,7 +176,9 @@ app.MapPost("/api/orders", async (CreateOrderRequest req, TicketFlowDbContext db
         order.CalculateTotal(),
         order.CreatedAtUtc,
         slot,
-        version
+        version,
+        order.FirstName,
+        order.LastName
     );
 
     return Results.Created($"/api/orders/{order.Id}", response);
