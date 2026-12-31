@@ -72,4 +72,20 @@ public sealed class OrderCalculationTests
         Assert.Equal("Ali Hassan", order.LastName);
         Assert.Equal(150.00m, order.CalculateTotal());
     }
+
+    [Fact]
+    public void ReadNewV220_ComputesDisplayNameFromFirstAndLastName()
+    {
+        var order = new Order
+        {
+            EventTitle = "Read-New Verification",
+            CustomerName = null,
+            FirstName = "Sara",
+            LastName = "ElSayed",
+            Quantity = 1,
+            UnitPrice = 85.50m
+        };
+
+        Assert.Equal("Sara ElSayed", order.GetDisplayCustomerName());
+    }
 }

@@ -95,7 +95,7 @@ app.MapGet("/api/orders", async (TicketFlowDbContext db, CancellationToken ct) =
     return Results.Ok(orders.Select(o => new OrderResponse(
         o.Id,
         o.EventTitle,
-        o.CustomerName,
+        o.GetDisplayCustomerName(),
         o.Quantity,
         o.UnitPrice,
         o.CalculateTotal(),
@@ -128,7 +128,7 @@ app.MapGet("/api/orders/{id:int}", async (int id, TicketFlowDbContext db, Cancel
     return Results.Ok(new OrderResponse(
         order.Id,
         order.EventTitle,
-        order.CustomerName,
+        order.GetDisplayCustomerName(),
         order.Quantity,
         order.UnitPrice,
         order.CalculateTotal(),
@@ -157,7 +157,6 @@ app.MapPost("/api/orders", async (CreateOrderRequest req, TicketFlowDbContext db
     var order = new Order
     {
         EventTitle = req.EventTitle.Trim(),
-        CustomerName = fullName,
         FirstName = firstName,
         LastName = lastName,
         Quantity = req.Quantity,
@@ -171,7 +170,7 @@ app.MapPost("/api/orders", async (CreateOrderRequest req, TicketFlowDbContext db
     var response = new OrderResponse(
         order.Id,
         order.EventTitle,
-        order.CustomerName,
+        order.GetDisplayCustomerName(),
         order.Quantity,
         order.UnitPrice,
         order.CalculateTotal(),

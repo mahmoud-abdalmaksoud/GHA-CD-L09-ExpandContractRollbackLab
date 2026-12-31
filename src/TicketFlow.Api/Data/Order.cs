@@ -1,19 +1,15 @@
 namespace TicketFlow.Api.Data;
 
 /// <summary>
-/// Phase 1 Expand (v2.0.0) Order entity.
-/// Keeps CustomerName intact for N / N-1 coexistence with v1.0.0,
-/// while adding nullable FirstName and LastName for dual-write and safe rollback.
-///
-/// TODO (Milestone 3 - Phase 3 Contract / v3.0.0):
-///   Only after v2.2.0 stops reading/writing CustomerName and zero v1/v2.0 containers exist,
-///   remove CustomerName via an approved Contract migration.
+/// Phase 2 Read-New (v2.2.0) Order entity.
+/// Reads and writes ONLY FirstName and LastName.
+/// Keeps nullable CustomerName column temporarily in DB (unwritten) until Phase 3 Contract (v3.0.0).
 /// </summary>
 public sealed class Order
 {
     public int Id { get; set; }
     public string EventTitle { get; set; } = string.Empty;
-    public string CustomerName { get; set; } = string.Empty;
+    public string? CustomerName { get; set; }
     public string? FirstName { get; set; }
     public string? LastName { get; set; }
     public int Quantity { get; set; }
@@ -21,6 +17,9 @@ public sealed class Order
     public DateTime CreatedAtUtc { get; set; }
 
     public decimal CalculateTotal() => Quantity * UnitPrice;
+
+    public string GetDisplayCustomerName() =>
+        $"{FirstName ?? string.Empty} {LastName ?? string.Empty}".Trim();
 
     public static (string FirstName, string LastName) SplitCustomerName(string customerName)
     {

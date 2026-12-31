@@ -18,7 +18,7 @@ public sealed class TicketFlowDbContext(DbContextOptions<TicketFlowDbContext> op
                 .HasMaxLength(200);
 
             entity.Property(o => o.CustomerName)
-                .IsRequired()
+                .IsRequired(false)
                 .HasMaxLength(200);
 
             entity.Property(o => o.FirstName)
