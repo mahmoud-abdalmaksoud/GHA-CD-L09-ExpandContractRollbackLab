@@ -1,25 +1,11 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# TODO (Milestone 1 - Student Implementation Required!)
 # Automated Destructive-SQL Guardrail for Zero-Downtime Expand-Contract CD
+# Blocks backward-incompatible SQL statements that break N / N-1 coexistence
+# unless allow_contract_migration=true is explicitly passed (Phase 3 - Contract).
 #
 # Usage:
 #   ./check-destructive-sql.sh <path_to_migrate.sql> [allow_contract_migration: true|false]
-#
-# Requirements:
-#   1. Inspect the generated idempotent migrate.sql file BEFORE running it on Staging/Production.
-#   2. Detect destructive / backward-incompatible SQL patterns that break N / N-1 coexistence:
-#      - DROP COLUMN
-#      - DROP TABLE
-#      - sp_rename / EXEC sp_rename
-#      - ALTER TABLE ... ALTER COLUMN ... NOT NULL (without safe expand/backfill contract phase)
-#      - TRUNCATE TABLE
-#   3. Ignore commented lines (lines starting with --) to avoid false positives.
-#   4. If ANY destructive statement is found AND allow_contract_migration != "true":
-#      - Print the offending line numbers and SQL statements clearly.
-#      - Exit with non-zero code (exit 1) to block the pipeline!
-#   5. If allow_contract_migration == "true":
-#      - Print an explicit audit warning that Contract Phase was explicitly approved and exit 0.
 # ==============================================================================
 set -euo pipefail
 
@@ -31,5 +17,48 @@ if [[ ! -f "${SQL_FILE}" ]]; then
   exit 1
 fi
 
-echo "TODO: Implement destructive SQL detection in check-destructive-sql.sh (Milestone 1)!"
+ALLOW_LOWER="$(echo "${ALLOW_CONTRACT}" | tr '[:upper:]' '[:lower:]')"
+
+# Detect destructive / backward-incompatible DDL patterns while ignoring '--' comment lines.
+# Patterns checked (case-insensitive):
+#   - DROP COLUMN
+#   - DROP TABLE
+#   - sp_rename (including EXEC sp_rename / dbo.sp_rename)
+#   - TRUNCATE TABLE
+#   - ALTER COLUMN ... NOT NULL (tightening nullability without Expand/Backfill/Contract)
+DESTRUCTIVE_PATTERN='DROP[[:space:]]+COLUMN|DROP[[:space:]]+TABLE|(^|[^a-z0-9_])sp_rename([^a-z0-9_]|$)|TRUNCATE[[:space:]]+TABLE|ALTER[[:space:]]+COLUMN.*NOT[[:space:]]+NULL'
+
+MATCHES="$(awk -v pat="${DESTRUCTIVE_PATTERN}" '
+  {
+    line = $0
+    sub(/^[[:space:]]+/, "", line)
+    if (line ~ /^--/) next
+    # Strip trailing single-line comment outside quotes (best-effort)
+    code = $0
+    sub(/--.*/, "", code)
+    if (tolower(code) ~ tolower(pat)) {
+      printf "Line %d: %s\n", NR, $0
+    }
+  }
+' "${SQL_FILE}")"
+
+if [[ -z "${MATCHES}" ]]; then
+  echo "PASS: No destructive SQL statements detected in '${SQL_FILE}'. Safe for N / N-1 coexistence."
+  exit 0
+fi
+
+echo "------------------------------------------------------------------------------"
+echo "DETECTED DESTRUCTIVE / BACKWARD-INCOMPATIBLE SQL IN: ${SQL_FILE}"
+echo "------------------------------------------------------------------------------"
+echo "${MATCHES}"
+echo "------------------------------------------------------------------------------"
+
+if [[ "${ALLOW_LOWER}" == "true" ]]; then
+  echo "AUDIT WARNING: allow_contract_migration=true was explicitly approved!"
+  echo "Proceeding with Contract Phase migration. Ensure NO N-1 containers remain active."
+  exit 0
+fi
+
+echo "BLOCKED: Destructive SQL is forbidden during Expand/Dual-Write phases!" >&2
+echo "To execute an approved Phase 3 Contract migration, re-run with allow_contract_migration=true." >&2
 exit 1

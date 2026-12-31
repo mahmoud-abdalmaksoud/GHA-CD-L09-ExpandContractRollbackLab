@@ -1,34 +1,8 @@
-# ==============================================================================
-# TODO (Milestones 1 & 3 - Student Implementation Required!)
-# Zero-Downtime Database + Blue-Green CD Workflow
-#
-# Required Stages:
-#   1. Triggers:
-#      - release: types: [published]
-#      - workflow_dispatch with inputs:
-#          release_tag (string, required)
-#          allow_contract_migration (boolean, default: false)
-#          schema_phase (choice: v1-baseline, v2-expand-dualwrite, v2-read-new, v3-contract)
-#   2. Concurrency:
-#      - Prevent concurrent deploys to the same environment with cancel-in-progress: false!
-#   3. Job 1 — sql-safety-gate:
-#      - Download migrate.sql + release-manifest.json via `gh release download`
-#      - Verify migrate.sql sha256 matches release-manifest.json
-#      - Execute deploy/scripts/check-destructive-sql.sh with allow_contract_migration flag
-#   4. Job 2 — deploy-staging (environment: staging):
-#      - Backup & Migrate Staging SQL Server via backup-and-migrate.sh
-#      - Deploy API + Angular on Staging VPS and verify /health/ready + /api/orders/count
-#   5. Job 3 — deploy-prod-zero-downtime (environment: production, needs: deploy-staging):
-#      - Require Manual Approval via GitHub Environment Protection Rules!
-#      - Backup & Migrate Production SQL Server BEFORE deploying inactive slot
-#      - Detect Active/Target slot via detect-slots.sh
-#      - Deploy to Inactive slot via deploy-inactive-slot.sh
-#      - Atomic cutover via switch-traffic.sh (keeping old slot as Warm Standby!)
-#      - Write full traceability report to $GITHUB_STEP_SUMMARY with `if: always()`
-# ==============================================================================
 name: CD — Zero-Downtime DB & Blue-Green Promotion
 
 on:
+  release:
+    types: [published]
   workflow_dispatch:
     inputs:
       release_tag:
@@ -40,14 +14,380 @@ on:
         required: false
         default: false
         type: boolean
+      schema_phase:
+        description: 'Expand-Contract schema phase label'
+        required: false
+        default: 'v1-baseline'
+        type: choice
+        options:
+          - v1-baseline
+          - v2-expand-dualwrite
+          - v2-read-new
+          - v3-contract
 
 permissions:
   contents: read
 
 jobs:
-  todo-placeholder:
+  sql-safety-gate:
+    name: SQL Safety Gate (SHA-256 + Destructive SQL Check)
     runs-on: ubuntu-latest
+    outputs:
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+      git_sha: ${{ steps.meta.outputs.git_sha }}
+      api_image: ${{ steps.meta.outputs.api_image }}
+      web_image: ${{ steps.meta.outputs.web_image }}
+      migrate_sha256: ${{ steps.meta.outputs.migrate_sha256 }}
+      schema_phase: ${{ steps.meta.outputs.schema_phase }}
+      allow_contract: ${{ steps.meta.outputs.allow_contract }}
     steps:
-      - run: |
-          echo "TODO: Implement cd-zero-downtime-db.yml following Milestones 1 & 3!"
-          exit 1
+      - name: Checkout scripts
+        uses: actions/checkout@v4
+
+      - name: Resolve release inputs
+        id: meta
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ github.event.inputs.release_tag }}
+          EVENT_TAG: ${{ github.event.release.tag_name }}
+          INPUT_ALLOW: ${{ github.event.inputs.allow_contract_migration }}
+          INPUT_PHASE: ${{ github.event.inputs.schema_phase }}
+        run: |
+          TAG="${INPUT_TAG:-${EVENT_TAG}}"
+          if [[ -z "${TAG}" ]]; then
+            echo "ERROR: Could not determine release tag." >&2
+            exit 1
+          fi
+          ALLOW="${INPUT_ALLOW:-false}"
+          PHASE="${INPUT_PHASE:-v1-baseline}"
+
+          mkdir -p release-assets
+          gh release download "${TAG}" \
+            --repo "${{ github.repository }}" \
+            --dir release-assets \
+            --pattern 'release-manifest.json' \
+            --pattern 'migrate.sql' \
+            --pattern 'migrate.sql.sha256' \
+            --pattern 'docker-compose.slot.yml'
+
+          cd release-assets
+          sha256sum -c migrate.sql.sha256
+
+          MANIFEST_SHA="$(jq -r '.migrateSqlSha256' release-manifest.json)"
+          FILE_SHA="$(awk '{print $1}' migrate.sql.sha256)"
+          if [[ "${MANIFEST_SHA}" != "${FILE_SHA}" ]]; then
+            echo "ERROR: migrate.sql SHA-256 mismatch! manifest=${MANIFEST_SHA} file=${FILE_SHA}" >&2
+            exit 1
+          fi
+
+          API_IMAGE="$(jq -r '.apiImage' release-manifest.json)"
+          WEB_IMAGE="$(jq -r '.webImage' release-manifest.json)"
+          GIT_SHA="$(jq -r '.gitSha' release-manifest.json)"
+
+          echo "release_tag=${TAG}" >> "${GITHUB_OUTPUT}"
+          echo "git_sha=${GIT_SHA}" >> "${GITHUB_OUTPUT}"
+          echo "api_image=${API_IMAGE}" >> "${GITHUB_OUTPUT}"
+          echo "web_image=${WEB_IMAGE}" >> "${GITHUB_OUTPUT}"
+          echo "migrate_sha256=${FILE_SHA}" >> "${GITHUB_OUTPUT}"
+          echo "schema_phase=${PHASE}" >> "${GITHUB_OUTPUT}"
+          echo "allow_contract=${ALLOW}" >> "${GITHUB_OUTPUT}"
+
+      - name: Run Automated Destructive-SQL Guardrail
+        env:
+          ALLOW_CONTRACT: ${{ steps.meta.outputs.allow_contract }}
+        run: |
+          bash deploy/scripts/check-destructive-sql.sh release-assets/migrate.sql "${ALLOW_CONTRACT}"
+
+      - name: Upload verified release bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: verified-release-assets
+          path: release-assets/
+          retention-days: 7
+
+  deploy-staging:
+    name: Deploy & Migrate Staging VPS
+    needs: sql-safety-gate
+    runs-on: ubuntu-latest
+    environment: staging
+    concurrency:
+      group: deploy-staging
+      cancel-in-progress: false
+    steps:
+      - name: Checkout ops scripts & runtime config
+        uses: actions/checkout@v4
+
+      - name: Download verified release assets
+        uses: actions/download-artifact@v4
+        with:
+          name: verified-release-assets
+          path: release-assets
+
+      - name: Configure SSH (pinned known_hosts)
+        env:
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_KNOWN_HOSTS: ${{ vars.VPS_KNOWN_HOSTS }}
+        run: |
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "${VPS_SSH_KEY}" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "${VPS_KNOWN_HOSTS}" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+
+      - name: Upload release bundle & scripts to Staging VPS
+        env:
+          VPS_HOST: ${{ vars.VPS_HOST }}
+          VPS_USER: ${{ vars.VPS_USER }}
+          RELEASE_TAG: ${{ needs.sql-safety-gate.outputs.release_tag }}
+        run: |
+          SSH_OPTS="-i ${HOME}/.ssh/deploy_key -o BatchMode=yes -o StrictHostKeyChecking=yes"
+          ssh ${SSH_OPTS} "${VPS_USER}@${VPS_HOST}" \
+            "mkdir -p /opt/ticketflow/l09/releases/${RELEASE_TAG} /opt/ticketflow/l09/scripts /opt/ticketflow/l09/config/staging /opt/ticketflow/l09/logs && chmod 755 /opt/ticketflow/l09/config /opt/ticketflow/l09/config/staging"
+          scp ${SSH_OPTS} \
+            release-assets/release-manifest.json \
+            release-assets/migrate.sql \
+            release-assets/docker-compose.slot.yml \
+            "${VPS_USER}@${VPS_HOST}:/opt/ticketflow/l09/releases/${RELEASE_TAG}/"
+          scp ${SSH_OPTS} \
+            deploy/scripts/backup-and-migrate.sh \
+            "${VPS_USER}@${VPS_HOST}:/opt/ticketflow/l09/scripts/"
+          scp ${SSH_OPTS} \
+            deploy/config/staging/config.json \
+            "${VPS_USER}@${VPS_HOST}:/opt/ticketflow/l09/config/staging/config.json"
+
+      - name: Backup, Migrate & Deploy Staging Stack
+        id: staging_deploy
+        env:
+          VPS_HOST: ${{ vars.VPS_HOST }}
+          VPS_USER: ${{ vars.VPS_USER }}
+          APP_PUBLIC_URL: ${{ vars.APP_PUBLIC_URL }}
+          TF_MIGRATOR_PASSWORD: ${{ secrets.TF_MIGRATOR_PASSWORD }}
+          TF_APP_PASSWORD: ${{ secrets.TF_APP_PASSWORD }}
+          RELEASE_TAG: ${{ needs.sql-safety-gate.outputs.release_tag }}
+          GIT_SHA: ${{ needs.sql-safety-gate.outputs.git_sha }}
+          API_IMAGE: ${{ needs.sql-safety-gate.outputs.api_image }}
+          WEB_IMAGE: ${{ needs.sql-safety-gate.outputs.web_image }}
+          SCHEMA_PHASE: ${{ needs.sql-safety-gate.outputs.schema_phase }}
+        run: |
+          SSH_OPTS="-i ${HOME}/.ssh/deploy_key -o BatchMode=yes -o StrictHostKeyChecking=yes"
+          COUNT_JSON="$(ssh ${SSH_OPTS} "${VPS_USER}@${VPS_HOST}" \
+            "RELEASE_TAG='${RELEASE_TAG}' GIT_SHA='${GIT_SHA}' API_IMAGE='${API_IMAGE}' WEB_IMAGE='${WEB_IMAGE}' SCHEMA_PHASE='${SCHEMA_PHASE}' TF_MIGRATOR_PASSWORD='${TF_MIGRATOR_PASSWORD}' TF_APP_PASSWORD='${TF_APP_PASSWORD}' bash -s" <<'EOF'
+          set -euo pipefail
+          chmod +x /opt/ticketflow/l09/scripts/backup-and-migrate.sh
+          chmod 644 /opt/ticketflow/l09/config/staging/config.json
+
+          # 1) Verified pre-migration backup + idempotent SQL migration
+          /opt/ticketflow/l09/scripts/backup-and-migrate.sh \
+            "${RELEASE_TAG}" \
+            "/opt/ticketflow/l09/releases/${RELEASE_TAG}/migrate.sql" >&2
+
+          # 2) Deploy API + Angular using immutable digests (ports 5000/5100 matched to ticketflow-staging Nginx)
+          export ASPNETCORE_ENVIRONMENT=Staging
+          export TICKETFLOW_SLOT=staging
+          export TICKETFLOW_VERSION="${RELEASE_TAG}"
+          export TICKETFLOW_GIT_SHA="${GIT_SHA}"
+          export TICKETFLOW_SCHEMA_PHASE="${SCHEMA_PHASE}"
+          export API_PORT=5000
+          export WEB_PORT=5100
+          export CONFIG_DIR=/opt/ticketflow/l09/config/staging
+
+          COMPOSE_FILE="/opt/ticketflow/l09/releases/${RELEASE_TAG}/docker-compose.slot.yml"
+          docker compose -p ticketflow-l09-staging -f "${COMPOSE_FILE}" pull >&2
+          docker compose -p ticketflow-l09-staging -f "${COMPOSE_FILE}" up -d --remove-orphans >&2
+
+          # 3) Bounded readiness poll
+          READY="false"
+          for i in $(seq 1 30); do
+            BODY="$(curl -sS --max-time 5 http://127.0.0.1:5000/health/ready || true)"
+            if echo "${BODY}" | grep -q '"status":"Healthy"'; then
+              echo "Staging is Healthy on attempt ${i}: ${BODY}" >&2
+              READY="true"
+              break
+            fi
+            sleep 2
+          done
+          if [[ "${READY}" != "true" ]]; then
+            echo "ERROR: Staging failed /health/ready!" >&2
+            docker compose -p ticketflow-l09-staging -f "${COMPOSE_FILE}" logs --tail=50 api >&2 || true
+            exit 1
+          fi
+
+          curl -fsS --max-time 5 http://127.0.0.1:5000/api/orders/count
+          EOF
+          )"
+          echo "orders_json=${COUNT_JSON}" >> "${GITHUB_OUTPUT}"
+          echo "Staging /api/orders/count: ${COUNT_JSON}"
+          echo "Checking external Staging URL: ${APP_PUBLIC_URL}/health/ready"
+          curl -fsS --max-time 10 "${APP_PUBLIC_URL}/health/ready"
+
+      - name: Write Staging Summary
+        if: always()
+        env:
+          RELEASE_TAG: ${{ needs.sql-safety-gate.outputs.release_tag }}
+          SCHEMA_PHASE: ${{ needs.sql-safety-gate.outputs.schema_phase }}
+          ORDERS_JSON: ${{ steps.staging_deploy.outputs.orders_json }}
+        run: |
+          {
+            echo "### Staging Deployment Summary"
+            echo "| Field | Value |"
+            echo "|---|---|"
+            echo "| Release | \`${RELEASE_TAG}\` |"
+            echo "| Schema Phase | \`${SCHEMA_PHASE}\` |"
+            echo "| Result | \`${{ job.status }}\` |"
+            echo "| Orders Count | \`${ORDERS_JSON:-n/a}\` |"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+  deploy-prod-zero-downtime:
+    name: Deploy Production (Zero-Downtime Blue-Green)
+    needs: [sql-safety-gate, deploy-staging]
+    runs-on: ubuntu-latest
+    environment: production
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    steps:
+      - name: Checkout ops scripts & runtime config
+        uses: actions/checkout@v4
+
+      - name: Download verified release assets
+        uses: actions/download-artifact@v4
+        with:
+          name: verified-release-assets
+          path: release-assets
+
+      - name: Configure SSH (pinned known_hosts)
+        env:
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_KNOWN_HOSTS: ${{ vars.VPS_KNOWN_HOSTS }}
+        run: |
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "${VPS_SSH_KEY}" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "${VPS_KNOWN_HOSTS}" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+
+      - name: Upload release bundle & ops scripts to Production VPS
+        env:
+          VPS_HOST: ${{ vars.VPS_HOST }}
+          VPS_USER: ${{ vars.VPS_USER }}
+          RELEASE_TAG: ${{ needs.sql-safety-gate.outputs.release_tag }}
+        run: |
+          SSH_OPTS="-i ${HOME}/.ssh/deploy_key -o BatchMode=yes -o StrictHostKeyChecking=yes"
+          ssh ${SSH_OPTS} "${VPS_USER}@${VPS_HOST}" \
+            "mkdir -p /opt/ticketflow/l09/releases/${RELEASE_TAG} /opt/ticketflow/l09/scripts /opt/ticketflow/l09/config/production /opt/ticketflow/l09/logs && chmod 755 /opt/ticketflow/l09/config /opt/ticketflow/l09/config/production"
+          scp ${SSH_OPTS} \
+            release-assets/release-manifest.json \
+            release-assets/migrate.sql \
+            release-assets/docker-compose.slot.yml \
+            "${VPS_USER}@${VPS_HOST}:/opt/ticketflow/l09/releases/${RELEASE_TAG}/"
+          scp ${SSH_OPTS} \
+            deploy/scripts/backup-and-migrate.sh \
+            deploy/scripts/detect-slots.sh \
+            deploy/scripts/deploy-inactive-slot.sh \
+            deploy/scripts/switch-traffic.sh \
+            "${VPS_USER}@${VPS_HOST}:/opt/ticketflow/l09/scripts/"
+          scp ${SSH_OPTS} \
+            deploy/config/production/config.json \
+            "${VPS_USER}@${VPS_HOST}:/opt/ticketflow/l09/config/production/config.json"
+
+      - name: Migrate DB, Deploy Inactive Slot & Switch Traffic Atomically
+        id: prod_deploy
+        env:
+          VPS_HOST: ${{ vars.VPS_HOST }}
+          VPS_USER: ${{ vars.VPS_USER }}
+          APP_PUBLIC_URL: ${{ vars.APP_PUBLIC_URL }}
+          TF_MIGRATOR_PASSWORD: ${{ secrets.TF_MIGRATOR_PASSWORD }}
+          TF_APP_PASSWORD: ${{ secrets.TF_APP_PASSWORD }}
+          RELEASE_TAG: ${{ needs.sql-safety-gate.outputs.release_tag }}
+          GIT_SHA: ${{ needs.sql-safety-gate.outputs.git_sha }}
+          API_IMAGE: ${{ needs.sql-safety-gate.outputs.api_image }}
+          WEB_IMAGE: ${{ needs.sql-safety-gate.outputs.web_image }}
+          SCHEMA_PHASE: ${{ needs.sql-safety-gate.outputs.schema_phase }}
+        run: |
+          SSH_OPTS="-i ${HOME}/.ssh/deploy_key -o BatchMode=yes -o StrictHostKeyChecking=yes"
+          RESULT_FILE="$(mktemp)"
+          ssh ${SSH_OPTS} "${VPS_USER}@${VPS_HOST}" \
+            "RELEASE_TAG='${RELEASE_TAG}' GIT_SHA='${GIT_SHA}' API_IMAGE='${API_IMAGE}' WEB_IMAGE='${WEB_IMAGE}' SCHEMA_PHASE='${SCHEMA_PHASE}' TF_MIGRATOR_PASSWORD='${TF_MIGRATOR_PASSWORD}' TF_APP_PASSWORD='${TF_APP_PASSWORD}' bash -s" <<'EOF' > "${RESULT_FILE}"
+          set -euo pipefail
+          chmod +x /opt/ticketflow/l09/scripts/*.sh
+          chmod 644 /opt/ticketflow/l09/config/production/config.json
+
+          COMPOSE_FILE="/opt/ticketflow/l09/releases/${RELEASE_TAG}/docker-compose.slot.yml"
+
+          # 1) Verified pre-migration backup + idempotent SQL migration BEFORE deploying inactive slot!
+          /opt/ticketflow/l09/scripts/backup-and-migrate.sh \
+            "${RELEASE_TAG}" \
+            "/opt/ticketflow/l09/releases/${RELEASE_TAG}/migrate.sql" >&2
+
+          # 2) Detect active and inactive Blue/Green slots
+          SLOT_INFO="$(/opt/ticketflow/l09/scripts/detect-slots.sh)"
+          echo "${SLOT_INFO}" >&2
+          eval "${SLOT_INFO}"
+
+          # 3) Deploy new immutable digests into INACTIVE slot and verify /health/ready + warm-up
+          export ASPNETCORE_ENVIRONMENT=Production
+          export TICKETFLOW_SLOT="${TARGET_SLOT}"
+          export TICKETFLOW_VERSION="${RELEASE_TAG}"
+          export TICKETFLOW_GIT_SHA="${GIT_SHA}"
+          export TICKETFLOW_SCHEMA_PHASE="${SCHEMA_PHASE}"
+          export API_PORT="${TARGET_API_PORT}"
+          export WEB_PORT="${TARGET_WEB_PORT}"
+          export CONFIG_DIR=/opt/ticketflow/l09/config/production
+
+          /opt/ticketflow/l09/scripts/deploy-inactive-slot.sh "${COMPOSE_FILE}" >&2
+
+          # 4) Atomic Nginx switch (keeps previous slot alive as Warm Standby!)
+          DEPLOY_LOG_FILE=/opt/ticketflow/l09/logs/deployments.log \
+            /opt/ticketflow/l09/scripts/switch-traffic.sh "${TARGET_SLOT}" "${RELEASE_TAG}" >&2
+
+          ORDERS_JSON="$(curl -fsS --max-time 5 "http://127.0.0.1:${TARGET_API_PORT}/api/orders/count")"
+          echo "PREV_SLOT=${ACTIVE_SLOT}"
+          echo "NEW_SLOT=${TARGET_SLOT}"
+          echo "ORDERS_JSON=${ORDERS_JSON}"
+          EOF
+
+          cat "${RESULT_FILE}"
+          PREV_SLOT="$(grep '^PREV_SLOT=' "${RESULT_FILE}" | cut -d= -f2-)"
+          NEW_SLOT="$(grep '^NEW_SLOT=' "${RESULT_FILE}" | cut -d= -f2-)"
+          ORDERS_JSON="$(grep '^ORDERS_JSON=' "${RESULT_FILE}" | cut -d= -f2-)"
+          echo "prev_slot=${PREV_SLOT}" >> "${GITHUB_OUTPUT}"
+          echo "new_slot=${NEW_SLOT}" >> "${GITHUB_OUTPUT}"
+          echo "orders_json=${ORDERS_JSON}" >> "${GITHUB_OUTPUT}"
+
+          echo "Verifying public Production endpoint: ${APP_PUBLIC_URL}/health/ready"
+          curl -fsS --max-time 10 "${APP_PUBLIC_URL}/health/ready"
+          echo ""
+          echo "Verifying public Production orders count: ${APP_PUBLIC_URL}/api/orders/count"
+          curl -fsS --max-time 10 "${APP_PUBLIC_URL}/api/orders/count"
+          rm -f "${RESULT_FILE}"
+
+      - name: Write Production Traceability Summary
+        if: always()
+        env:
+          RELEASE_TAG: ${{ needs.sql-safety-gate.outputs.release_tag }}
+          GIT_SHA: ${{ needs.sql-safety-gate.outputs.git_sha }}
+          API_IMAGE: ${{ needs.sql-safety-gate.outputs.api_image }}
+          WEB_IMAGE: ${{ needs.sql-safety-gate.outputs.web_image }}
+          MIGRATE_SHA: ${{ needs.sql-safety-gate.outputs.migrate_sha256 }}
+          SCHEMA_PHASE: ${{ needs.sql-safety-gate.outputs.schema_phase }}
+          ALLOW_CONTRACT: ${{ needs.sql-safety-gate.outputs.allow_contract }}
+          PREV_SLOT: ${{ steps.prod_deploy.outputs.prev_slot }}
+          NEW_SLOT: ${{ steps.prod_deploy.outputs.new_slot }}
+          ORDERS_JSON: ${{ steps.prod_deploy.outputs.orders_json }}
+        run: |
+          {
+            echo "### Production Zero-Downtime Deployment Report"
+            echo "| Field | Value |"
+            echo "|---|---|"
+            echo "| Result | \`${{ job.status }}\` |"
+            echo "| Release Tag | \`${RELEASE_TAG}\` |"
+            echo "| Git SHA | \`${GIT_SHA}\` |"
+            echo "| Schema Phase | \`${SCHEMA_PHASE}\` |"
+            echo "| Allow Contract Migration | \`${ALLOW_CONTRACT}\` |"
+            echo "| API Image Digest | \`${API_IMAGE}\` |"
+            echo "| Web Image Digest | \`${WEB_IMAGE}\` |"
+            echo "| migrate.sql SHA-256 | \`${MIGRATE_SHA}\` |"
+            echo "| Previous Slot (Warm Standby) | \`${PREV_SLOT:-n/a}\` |"
+            echo "| Active Slot (After Switch) | \`${NEW_SLOT:-n/a}\` |"
+            echo "| Post-Deploy Orders Count | \`${ORDERS_JSON:-n/a}\` |"
+          } >> "${GITHUB_STEP_SUMMARY}"
