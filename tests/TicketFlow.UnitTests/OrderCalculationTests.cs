@@ -51,4 +51,25 @@ public sealed class OrderCalculationTests
         Assert.Equal(expectedFirstName, firstName);
         Assert.Equal(expectedLastName, lastName);
     }
+
+    [Fact]
+    public void HotfixV201_DualWritePreservesAllThreeNameFields()
+    {
+        var fullName = "Mona Ali Hassan";
+        var (firstName, lastName) = Order.SplitCustomerName(fullName);
+        var order = new Order
+        {
+            EventTitle = "Hotfix Verification",
+            CustomerName = fullName,
+            FirstName = firstName,
+            LastName = lastName,
+            Quantity = 2,
+            UnitPrice = 75.00m
+        };
+
+        Assert.Equal("Mona Ali Hassan", order.CustomerName);
+        Assert.Equal("Mona", order.FirstName);
+        Assert.Equal("Ali Hassan", order.LastName);
+        Assert.Equal(150.00m, order.CalculateTotal());
+    }
 }

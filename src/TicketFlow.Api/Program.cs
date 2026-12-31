@@ -78,6 +78,7 @@ app.MapGet("/api/version", () => Results.Ok(new
     gitSha,
     slot,
     schemaPhase,
+    hotfix = "fixed-order-validation",
     environment = app.Environment.EnvironmentName,
     hostname = Environment.MachineName,
     utcNow = DateTime.UtcNow
@@ -147,8 +148,8 @@ app.MapPost("/api/orders", async (CreateOrderRequest req, TicketFlowDbContext db
     if (string.IsNullOrWhiteSpace(req.EventTitle) || string.IsNullOrWhiteSpace(req.CustomerName))
         return Results.BadRequest(new { error = "EventTitle and CustomerName are required." });
 
-    if (req.Quantity < 1 || req.UnitPrice <= 0)
-        return Results.BadRequest(new { error = "Quantity must be >= 1 and UnitPrice > 0." });
+    if (req.Quantity is < 1 or > 50 || req.UnitPrice <= 0)
+        return Results.BadRequest(new { error = "Quantity must be between 1 and 50 and UnitPrice > 0." });
 
     var fullName = req.CustomerName.Trim();
     var (firstName, lastName) = Order.SplitCustomerName(fullName);
