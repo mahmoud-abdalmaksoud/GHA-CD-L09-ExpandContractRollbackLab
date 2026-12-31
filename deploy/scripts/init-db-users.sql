@@ -15,6 +15,13 @@ BEGIN
 END
 GO
 
+-- Required for RESTORE VERIFYONLY (without granting sysadmin!)
+IF IS_SRVROLEMEMBER(N'dbcreator', N'tf_migrator') = 0
+BEGIN
+    ALTER SERVER ROLE [dbcreator] ADD MEMBER [tf_migrator];
+END
+GO
+
 IF SUSER_ID(N'tf_app_user') IS NULL
 BEGIN
     CREATE LOGIN [tf_app_user] WITH PASSWORD = N'$(APP_PWD)', CHECK_POLICY = ON;
